@@ -191,7 +191,7 @@ void BuildNmea(void)
 
   strcat(nmea, "\r\n");
   elapsedGPSLED = 0;
-
+  diagStream.logf("stream:location:%s", nmea);
   // off to AOG
   int len = strlen(nmea);
   Udp.beginPacket(ipDestination, 9999);

@@ -349,6 +349,7 @@ ImuGpsPairing bnoPairing(GYRO_LOOP_TIME, 30, true);
 #include "TM171.ino"
 
 //*******************************************************************************
+#include "DiagStream.h"
 // #include "zHandlers.ino"
 #include "CAN_All_Brands.ino"
 #include "CAN_Service_Tool.ino"
@@ -390,6 +391,7 @@ void imuHandler(); // forward declaration
 
 void setup()
 {
+  
   delay(1000); // Small delay so serial can monitor start up
   Serial.begin(115200);
   set_arm_clock(450000000); // Set CPU speed to 450mhz
@@ -455,7 +457,7 @@ void setup()
     }
     else
     {
-      Serial.println("No fresh data from TM171 - you have powered it with the jumper, haven't you?????");
+      Serial.println("No fresh data from TM171");
     }
   }
 
@@ -513,7 +515,8 @@ void setup()
 
   Udp.begin(localPort);
   NtripUdp.begin(NtripPort);
-
+  diagStream.begin();
+  diagStream.log("stream:boot:Starting up!");
   GPS_setup();
 
   //----Teensy 4.1 Ethernet--End---------------------
@@ -580,22 +583,26 @@ void setup()
   digitalWrite(LED_TEENSY, LOW);
 #endif
   updater.begin();
+
 }
 // End of Setup
 
 /////////////////////////////// LOOP /////////////////////////////////////
 void loop()
 {
+  diagStream.poll();
   currentTime = millis();
   if (imuHasChanged)
   {
     digitalWrite(LED_IMU, !digitalRead(LED_IMU));
     imuHasChanged = false;
+    diagStream.log("status:imu:changed");
   }
   if (gpsHasChanged)
   {
     digitalWrite(LED_GPS, !digitalRead(LED_GPS));
     gpsHasChanged = false;
+    diagStream.logf("status:gps:%d", watchdogTimer);
   }
   //--Main Timed Loop----------------------------------
   if (currentTime - lastTime >= LOOP_TIME)
