@@ -189,7 +189,9 @@ void CAN_setup(void)
   if (Brand == 2)
   {
     K_Bus.setFIFOFilter(0, 0x14FF7706, EXT); // CaseIH Engage Message
-    K_Bus.setFIFOFilter(1, 0x18FE4523, EXT); // CaseIH Rear Hitch Infomation
+    K_Bus.setFIFOFilter(1, 0x18FF1A03, EXT); // CaseIH Engage Message
+    K_Bus.setFIFOFilter(2, 0x18FE4523, EXT); // CaseIH Rear Hitch Infomation
+
   }
   if (Brand == 3)
   {
@@ -405,6 +407,25 @@ void VBus_Send()
     VBusSendData.buf[7] = 255;
     V_Bus.write(VBusSendData);
   }
+  else if (Brand == 10)
+  {
+    VBusSendData.id = 0x0CAD131C;
+    VBusSendData.flags.extended = true;
+    VBusSendData.len = 8;
+    VBusSendData.buf[0] = lowByte(setCurve);
+    VBusSendData.buf[1] = highByte(setCurve);
+    if (intendToSteer == 1)
+      VBusSendData.buf[2] = 253; // from mf8s test
+    // if (intendToSteer == 1 || steeringValveReady == 0x40 || steeringValveReady == 0x10) VBusSendData.buf[2] = 253;
+    if (intendToSteer == 0)
+      VBusSendData.buf[2] = 252;
+    VBusSendData.buf[3] = 0;
+    VBusSendData.buf[4] = 0;
+    VBusSendData.buf[5] = 0;
+    VBusSendData.buf[6] = 0;
+    VBusSendData.buf[7] = 0;
+    V_Bus.write(VBusSendData);
+  }
 }
 
 //---Receive V_Bus message
@@ -414,7 +435,6 @@ void VBus_Receive()
   CAN_message_t VBusReceiveData;
   if (V_Bus.read(VBusReceiveData))
   {
-
     if (Brand == 0)
     {
       //**Current Wheel Angle & Valve State**
@@ -741,7 +761,7 @@ void VBus_Receive()
       }
     }
 
-    if (ShowCANData == 2)
+    if (ShowCANData == 1)
     {
       Serial.print(Time);
       Serial.print(", V-Bus");
@@ -760,7 +780,7 @@ void VBus_Receive()
         Serial.print(", ");
       }
 
-      Serial.println("");
+      Serial.println("\n");
     } // End Show Data
 
   } // End if message
@@ -911,7 +931,15 @@ void K_Receive()
           relayTime = ((millis() + 1000));
         }
       }
-
+      if (KBusReceiveData.id == 0x18FF1A03) //**NH Engage Message**
+      {
+        if (KBusReceiveData.buf[2] == 0x15)
+        {
+          Time = millis();
+          engageCAN = 1;
+          relayTime = ((millis() + 1000));
+        }
+      }
       if (KBusReceiveData.id == 0x18FE4523)
       {
         RearHitch = (KBusReceiveData.buf[0]);

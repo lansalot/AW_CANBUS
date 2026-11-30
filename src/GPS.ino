@@ -1,7 +1,7 @@
 #ifndef GPS_H
 #define GPS_H
 #include <Arduino.h>
-
+#include "zHandlers.ino"
 #define GPS Serial3
 char rxbuffer[512]; // Extra serial rx buffer
 char txbuffer[512]; // Extra serial tx buffer
@@ -13,10 +13,23 @@ char RTKrxbuffer[512]; // Extra serial rx buffer
 char nmeaBuffer[200];
 int count = 0;
 bool stringComplete = false;
-elapsedMillis IMU_LastReadTime = 0;
 
 
 int test = 0;
+
+void clearBufferArray()
+{
+  /*
+  for (int i=0; i<count; i++)
+  {
+    nmeaBuffer[i]=NULL;
+    stringComplete = false;
+  }
+  */
+
+  strcpy(nmeaBuffer, "");
+  stringComplete = false;
+}
 
 //**************************************************************
 
@@ -55,8 +68,10 @@ void Read_IMU()
     {
       if (bno08x.dataAvailable() == true)
       {
+        bnoPairing.noteImuSample(millis());
+
         elapsedIMULED = 0;
-        IMU_LastReadTime = 0;
+        lastIMUData = 0;
         float dqx, dqy, dqz, dqw, dacr;
         uint8_t dac;
 
@@ -102,6 +117,7 @@ void Read_IMU()
           pitch = asin(t2) * RAD_TO_DEG_X_10;
           roll = atan2(t0, t1) * RAD_TO_DEG_X_10;
         }
+        imuHasChanged = true;
       }
     }
   }
@@ -170,20 +186,6 @@ void Forward_Ntrip()
   }
 }
 
-//-------------------------------------------------------------------------------------------------
 
-void clearBufferArray()
-{
-  /*
-  for (int i=0; i<count; i++)
-  {
-    nmeaBuffer[i]=NULL;
-    stringComplete = false;
-  }
-  */
-
-  strcpy(nmeaBuffer, "");
-  stringComplete = false;
-}
 
 #endif

@@ -32,142 +32,60 @@ char imuYawRate[6];
 
 elapsedMillis badQOStimer;
 
-const char* qosToString(uint8_t qos)
+const char *qosToString(uint8_t qos)
 {
-	switch (qos)
-	{
-	case 0: return "Service unavailable - Restarting";
-	case 1: return "Service unavailable - Fault";
-	case 2: return "Performance limited";
-	case 3: return "Basic performance";
-	case 4: return "Fine service";
-	case 5: return "Very good service";
-	default: return "Unknown QoS";
-	}
+  switch (qos)
+  {
+  case 0:
+    return "Service unavailable - Restarting";
+  case 1:
+    return "Service unavailable - Fault";
+  case 2:
+    return "Performance limited";
+  case 3:
+    return "Basic performance";
+  case 4:
+    return "Fine service";
+  case 5:
+    return "Very good service";
+  default:
+    return "Unknown QoS";
+  }
 }
+
+void CalculateChecksum(void)
+{
+  int16_t sum = 0;
+  int16_t inx = 0;
+  char tmp;
+
+  // The checksum calc starts after '$' and ends before '*'
+  for (inx = 1; inx < 200; inx++)
+  {
+    tmp = nmea[inx];
+
+    // * Indicates end of data and start of checksum
+    if (tmp == '*')
+    {
+      break;
+    }
+
+    sum ^= tmp; // Build checksum
+  }
+
+  byte chk = (sum >> 4);
+  char hex[2] = {asciiHex[chk], 0};
+  strcat(nmea, hex);
+
+  chk = (sum % 16);
+  char hex2[2] = {asciiHex[chk], 0};
+  strcat(nmea, hex2);
+}
+
 // If odd characters showed up.
 void errorHandler()
 {
   // nothing at the moment
-}
-
-void GGA_Handler() // Rec'd GGA
-{
-  // fix time
-  parser.getArg(0, fixTime);
-
-  String tempString = fixTime;
-  utcTime = tempString.toFloat();
-
-  // latitude
-  parser.getArg(1, latitude);
-  parser.getArg(2, latNS);
-
-  // longitude
-  parser.getArg(3, longitude);
-  parser.getArg(4, lonEW);
-
-  // fix quality
-  parser.getArg(5, fixQuality);
-
-  tempString = fixQuality;
-  fixTypeGGA = tempString.toInt();
-
-  // satellite #
-  parser.getArg(6, numSats);
-
-  tempString = numSats;
-  satsGGA = tempString.toInt();
-
-  // HDOP
-  parser.getArg(7, HDOP);
-
-  tempString = HDOP;
-  hdopGGA = tempString.toFloat();
-
-  // altitude
-  parser.getArg(8, altitude);
-
-  // height of geoid
-  parser.getArg(10, geoid);
-
-  tempString = geoid;
-  geoidalGGA = tempString.toFloat();
-
-  // time of last DGPS update
-  parser.getArg(12, ageDGPS);
-
-  tempString = ageDGPS;
-  rtkAgeGGA = tempString.toFloat();
-
-  bnoTimer = 0;
-  bnoTrigger = true;
-  if (useTM171)
-  {
-    imuTrigger = true;
-    imuTimer = 0;
-    BuildNmea();
-    if (qos >= 2)
-    {
-
-      if (badQOStimer > 60000) // If ethernet running send the QoS there
-      {
-        badQOStimer = 0;
-        String message = "TM171 - Temp: " + String(TemperatureV.fValue) + "C  QoS: " + String(qosToString(qos));
-        Serial.println(message);
-        sendHardwareMessage(message, 5);
-      }
-    }
-  }
-
-  else if(useBNO08x)
-  {
-    imuHandler(); // Get IMU data ready
-    BuildNmea();  // Build & send data GPS data to AgIO
-  }
-  else
-  {
-    itoa(0, imuYawRate, 10);
-    itoa(0, imuRoll, 10);
-    itoa(0, imuPitch, 10);
-    itoa(65535, imuHeading, 10); // 65535 is max value to stop AgOpen using IMU in Panda
-    BuildNmea();
-  }
-  /*
-  Serial.println(utcTime,1);
-  Serial.println(geoidalGGA, 2);
-  Serial.println(fixTypeGGA);
-  Serial.println(satsGGA);
-  Serial.println(hdopGGA,2);
-  Serial.println(rtkAgeGGA, 1);
-  Serial.println("...........");
-  */
-
-  static int GPS_1hz = 0;
-
-  if (sendGPStoISOBUS)
-  {
-    if (GPS_1hz > 9)
-    {
-      GPS_1hz = 0;
-      sendISOBUS_129029();
-    }
-
-    GPS_1hz++;
-  }
-}
-
-void VTG_Handler()
-{
-  // vtg heading
-  parser.getArg(0, vtgHeading);
-
-  // vtg Speed knots
-  parser.getArg(4, speedKnots);
-}
-
-void ZDA_Handler()
-{
 }
 
 void imuHandler()
@@ -175,8 +93,6 @@ void imuHandler()
   int16_t temp = 0;
   if (useTM171)
   {
-    float angVel;
-
     // Fill rest of Panda Sentence - Heading
     itoa(YawV.fValue * 10, imuHeading, 10);
 
@@ -275,7 +191,7 @@ void BuildNmea(void)
 
   strcat(nmea, "\r\n");
   elapsedGPSLED = 0;
-
+  diagStream.logf("stream:location:%s", nmea);
   // off to AOG
   int len = strlen(nmea);
   Udp.beginPacket(ipDestination, 9999);
@@ -283,33 +199,137 @@ void BuildNmea(void)
   Udp.endPacket();
 }
 
-void CalculateChecksum(void)
+void GGA_Handler() // Rec'd GGA
 {
-  int16_t sum = 0;
-  int16_t inx = 0;
-  char tmp;
+  // fix time
+  parser.getArg(0, fixTime);
 
-  // The checksum calc starts after '$' and ends before '*'
-  for (inx = 1; inx < 200; inx++)
+  String tempString = fixTime;
+  utcTime = tempString.toFloat();
+
+  // latitude
+  parser.getArg(1, latitude);
+  parser.getArg(2, latNS);
+
+  // longitude
+  parser.getArg(3, longitude);
+  parser.getArg(4, lonEW);
+
+  // fix quality
+  parser.getArg(5, fixQuality);
+
+  tempString = fixQuality;
+  fixTypeGGA = tempString.toInt();
+
+  // satellite #
+  parser.getArg(6, numSats);
+
+  tempString = numSats;
+  satsGGA = tempString.toInt();
+
+  // HDOP
+  parser.getArg(7, HDOP);
+
+  tempString = HDOP;
+  hdopGGA = tempString.toFloat();
+
+  // altitude
+  parser.getArg(8, altitude);
+
+  // height of geoid
+  parser.getArg(10, geoid);
+
+  tempString = geoid;
+  geoidalGGA = tempString.toFloat();
+
+  // time of last DGPS update
+  parser.getArg(12, ageDGPS);
+
+  tempString = ageDGPS;
+  rtkAgeGGA = tempString.toFloat();
+
+  bnoTimer = 0;
+  bnoTrigger = true;
+  gpsHasChanged = true;
+  if (useTM171)
   {
-    tmp = nmea[inx];
+    uint32_t ggaNow = millis();
+    tm171Pairing.onGga(ggaNow);
 
-    // * Indicates end of data and start of checksum
-    if (tmp == '*')
+    // If the latest TM171 sample is already close to this GGA, use it now.
+    if (tm171Pairing.tryImmediatePair(ggaNow, tm171GpsDeltaMs))
     {
-      break;
+      imuHandler();
+      BuildNmea();
     }
 
-    sum ^= tmp; // Build checksum
+    if (qos >= 2)
+    {
+
+      if (badQOStimer > 60000) // If ethernet running send the QoS there
+      {
+        badQOStimer = 0;
+        String message = "TM171 - Temp: " + String(TemperatureV.fValue) + "C  QoS: " + String(qosToString(qos));
+        //Serial.println(message);
+        sendHardwareMessage(message, 5);
+      }
+    }
   }
+  else if (useBNO08x)
+  {
+    uint32_t ggaNow = millis();
+    bnoPairing.onGga(ggaNow);
 
-  byte chk = (sum >> 4);
-  char hex[2] = {asciiHex[chk], 0};
-  strcat(nmea, hex);
+    // If the latest BNO sample is already close to this GGA, use it now.
+    if (bnoPairing.tryImmediatePair(ggaNow, bnoGpsDeltaMs))
+    {
+      imuHandler();
+      BuildNmea();
+    }
+  }
+  else
+  {
+    itoa(0, imuYawRate, 10);
+    itoa(0, imuRoll, 10);
+    itoa(0, imuPitch, 10);
+    itoa(65535, imuHeading, 10); // 65535 is max value to stop AgOpen using IMU in Panda
+    BuildNmea();
+  }
+  /*
+  Serial.println(utcTime,1);
+  Serial.println(geoidalGGA, 2);
+  Serial.println(fixTypeGGA);
+  Serial.println(satsGGA);
+  Serial.println(hdopGGA,2);
+  Serial.println(rtkAgeGGA, 1);
+  Serial.println("...........");
+  */
 
-  chk = (sum % 16);
-  char hex2[2] = {asciiHex[chk], 0};
-  strcat(nmea, hex2);
+  static int GPS_1hz = 0;
+
+  if (sendGPStoISOBUS)
+  {
+    if (GPS_1hz > 9)
+    {
+      GPS_1hz = 0;
+      sendISOBUS_129029();
+    }
+
+    GPS_1hz++;
+  }
+}
+
+void VTG_Handler()
+{
+  // vtg heading
+  parser.getArg(0, vtgHeading);
+
+  // vtg Speed knots
+  parser.getArg(4, speedKnots);
+}
+
+void ZDA_Handler()
+{
 }
 
 /*

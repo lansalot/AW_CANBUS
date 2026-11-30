@@ -103,7 +103,8 @@ bool GoodCRC(byte Data[], byte Length)
 
 
 void TM171setup() {
-    SerialImu->begin(115200);
+    Serial.println("Setting up TM171 IMU at baud rate 230400 (expecting 100hz sample)...");
+    SerialImu->begin(230400);
     SerialImu->addMemoryForWrite(SerialImutxbuffer, serial_buffer_size);
     SerialImu->addMemoryForRead(SerialImurxbuffer, serial_buffer_size);
 }
@@ -174,6 +175,11 @@ void TM171process() {
                 switch (functionCode)
                 {
                 case 35: //RPY Output
+                {
+                    imuHasChanged = true;
+                    lastIMUData = 0;
+                    tm171Pairing.noteImuSample(millis());
+
                     RollV.fBytes[0] = ImuData[11];
                     RollV.fBytes[1] = ImuData[12];
                     RollV.fBytes[2] = ImuData[13];
@@ -198,6 +204,7 @@ void TM171process() {
                     Serial.println(RollV.fValue);
 #endif
                     break;
+                }
 
                 case 22: // Status Output
                     TemperatureV.fBytes[0] = ImuData[11];

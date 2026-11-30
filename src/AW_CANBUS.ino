@@ -46,7 +46,7 @@
 
 //----------------------------------------------------------
 
-String inoVersion = ("\r\nAgOpenGPS Tony UDP CANBUS Ver 04.05.2024");
+String inoVersion = ("\r\nAndy's board, CANBUS/TM171 INO");
 
 #define useLED 1
 ////////////////// User Settings /////////////////////////
@@ -64,14 +64,22 @@ String inoVersion = ("\r\nAgOpenGPS Tony UDP CANBUS Ver 04.05.2024");
 
 //--------------------------- Switch Input Pins ------------------------
 #define STEERSW_PIN 6 // PD6
+#define REMOTE_PIN 8  // PB0
+#define WORKSW_PIN 7  // PD7
 
 #define CONST_180_DIVIDED_BY_PI 57.2957795130823
 #define RAD_TO_DEG_X_10 572.95779513082320876798154814105
 
+bool imuHasChanged = false;
+bool gpsHasChanged = false;
 // #include <Wire.h>
 #include <EEPROM.h>
 #include "zNMEAParser.h"
 #include "BNO08x_AOG.h"
+#include "ImuGpsPairing.h"
+#include "EthernetUpdater.h"
+EthernetUpdater updater;
+
 /* A parser is declared with 3 handlers at most */
 NMEAParser<3> parser;
 
@@ -122,18 +130,18 @@ FlexCAN_T4<CAN2, RX_SIZE_256, TX_SIZE_256> ISO_Bus; // ISO Bus
 FlexCAN_T4<CAN3, RX_SIZE_256, TX_SIZE_256> V_Bus;   // Steering Valve Bus
 
 uint8_t Brand = 1;              // Variable to set brand via serial monitor.
-uint8_t gpsMode = 1;            // Variable to set GPS mode via serial monitor.
+uint8_t gpsMode = 4;            // Variable to set GPS mode via serial monitor.
 uint8_t CANBUS_ModuleID = 0x1C; // Used for the Module CAN ID
 
 bool reverse_MT = 0;
 
-uint32_t Time;               // Time Arduino has been running
-uint32_t relayTime;          // Time to keep "Button Pressed" from CAN Message
-boolean engageCAN = 0;       // Variable for Engage from CAN
-boolean workCAN = 0;         // Variable for Workswitch from CAN
-uint8_t RearHitch = 250;     // Variable for hitch height from ISOBUS (Fendt) or KBus (MF/Case) (0-250 *0.4 = 0-100%)
-boolean Service = 0;         // Variable for Danfoss Service Tool Mode
-boolean ShowCANData = 0;     // Variable for Showing CAN Data
+uint32_t Time;           // Time Arduino has been running
+uint32_t relayTime;      // Time to keep "Button Pressed" from CAN Message
+boolean engageCAN = 0;   // Variable for Engage from CAN
+boolean workCAN = 0;     // Variable for Workswitch from CAN
+uint8_t RearHitch = 250; // Variable for hitch height from ISOBUS (Fendt) or KBus (MF/Case) (0-250 *0.4 = 0-100%)
+boolean Service = 0;     // Variable for Danfoss Service Tool Mode
+boolean ShowCANData = 0; // Variable for Showing CAN Data
 
 boolean goDown = false, endDown = false, bitState = false, bitStateOld = false; // CAN Hitch Control
 byte hydLift = 0;
@@ -176,6 +184,7 @@ uint32_t currentTime = LOOP_TIME;
 const uint16_t GYRO_LOOP_TIME = 20; // 50Hz IMU
 uint32_t lastGyroTime = GYRO_LOOP_TIME;
 uint32_t IMU_currentTime;
+elapsedMillis lastIMUData = 0;
 
 bool blink;
 
@@ -243,7 +252,7 @@ uint8_t relay = 0, relayHi = 0, uTurn = 0;
 uint8_t tram = 0;
 
 // Switches
-uint8_t workSwitch = 0, steerSwitch = 1, switchByte = 0;
+uint8_t remoteSwitch = 0, workSwitch = 0, steerSwitch = 1, switchByte = 0;
 
 // On Off
 uint8_t guidanceStatus = 0;
@@ -327,18 +336,29 @@ RunningAverage myRA(7);
 int samples = 0;
 float avg = 0;
 elapsedMillis TM171lastData;
-elapsedMillis imuTimer;
-bool imuTrigger = false;
 bool useTM171 = false;
+
+// Set to 1 to print TM171/GPS timing every ~1 second on USB serial.
+// #define TM171_TIMING_DEBUG 1
+elapsedMillis tm171TimingPrint;
+int32_t tm171GpsDeltaMs = 0;
+int32_t bnoGpsDeltaMs = 0;
+
+ImuGpsPairing tm171Pairing(40, 45, false);
+ImuGpsPairing bnoPairing(GYRO_LOOP_TIME, 30, true);
 #include "TM171.ino"
 
 //*******************************************************************************
+#include "DiagStream.h"
 // #include "zHandlers.ino"
 #include "CAN_All_Brands.ino"
 #include "CAN_Service_Tool.ino"
 #include "j1939.ino"
-// #include "GPS.ino"
+#include "GPS.ino"
 #include "_Utils.ino"
+#include "AutosteerPID.ino"
+#include "UDPReceive.ino"
+#include "Relays.ino"
 
 // Rob Tillaart, https://github.com/RobTillaart/MultiMap
 // error on next line re "error 't' does not name a type? This line should be as one
@@ -367,33 +387,13 @@ template <typename T> T multiMap(T value, T *_in, T *_out, uint8_t size)
 }
 void imuHandler(); // forward declaration
 
-IntervalTimer ledIMUTimer;
-IntervalTimer ledGPSTimer;
-
-#ifdef useLED
-void ledBlinkIMUISR()
-{
-  if (elapsedIMULED < 500)
-  {
-    digitalWrite(LED_IMU, !digitalRead(LED_IMU));
-    elapsedIMULED = 0;
-  }
-}
-void ledBlinkGPSISR()
-{
-  if (elapsedGPSLED < 500)
-  {
-    digitalWrite(LED_GPS, !digitalRead(LED_GPS));
-    elapsedGPSLED = 0;
-  }
-}
-#endif
-
 /////////////////////////////// SETUP /////////////////////////////////////
 
 void setup()
 {
-  delay(500);               // Small delay so serial can monitor start up
+  
+  delay(1000); // Small delay so serial can monitor start up
+  Serial.begin(115200);
   set_arm_clock(450000000); // Set CPU speed to 450mhz
   Serial.print("CPU speed set to: ");
   Serial.println(F_CPU_ACTUAL);
@@ -405,31 +405,60 @@ void setup()
   pinMode(LED_TEENSY, OUTPUT);
 #endif
 
-  Serial.begin(115200);
-
   delay(2000);
 
-#ifdef useLED
-  ledIMUTimer.begin(ledBlinkIMUISR, 500000); // 100us interval
-  ledGPSTimer.begin(ledBlinkGPSISR, 500000); // 100us interval
-#endif
+  // Check BNO08x IMU
+  uint8_t error;
+  Serial.println("Checking for BNO08x IMU");
+  Wire.begin();
+  Wire.beginTransmission(bno08xAddress);
+  error = Wire.endTransmission();
 
-  Serial.println("Giving it some time for TM171 to stabilise (if present)");
-  delay(2000);
-  Serial.println("Checking for TM171");
-  TM171setup();
-  delay(1000);
-
-  TM171process();
-  if (TM171lastData <= 80)
+  if (error == 0)
   {
-    Serial.println("Received data from TM171");
-    imuHandler();
-    useTM171 = true;
+    Serial.println("Error = 0");
+    Serial.print("BNO08X ADDRESs: 0x");
+    Serial.println(bno08xAddress, HEX);
+    Serial.println("BNO08X Ok.");
+
+    // Initialize BNO080 lib
+    if (bno08x.begin(bno08xAddress))
+    {
+      Wire.setClock(400000); // Increase I2C data rate to 400kHz
+
+      delay(300);
+
+      // Use GameRotationVector
+      bno08x.enableGameRotationVector(GYRO_LOOP_TIME);
+
+      useBNO08x = true;
+    }
+    else
+    {
+      Serial.println("BNO08x not detected at given I2C address.");
+    }
   }
   else
   {
-    Serial.println("No fresh data from TM171 - you have powered it with the jumper, haven't you?????");
+    Serial.println("Error = " + String(error));
+    Serial.println("i2c BNO08x not Connected or Found");
+    Serial.println("Giving it some time for TM171 to stabilise (if present)");
+    delay(2000);
+    Serial.println("Checking for TM171");
+    TM171setup();
+    delay(1000);
+
+    TM171process();
+    if (TM171lastData <= 80)
+    {
+      Serial.println("Received data from TM171");
+      imuHandler();
+      useTM171 = true;
+    }
+    else
+    {
+      Serial.println("No fresh data from TM171");
+    }
   }
 
   EEPROM.get(0, EEread); // read identifier
@@ -486,7 +515,8 @@ void setup()
 
   Udp.begin(localPort);
   NtripUdp.begin(NtripPort);
-
+  diagStream.begin();
+  diagStream.log("stream:boot:Starting up!");
   GPS_setup();
 
   //----Teensy 4.1 Ethernet--End---------------------
@@ -514,6 +544,8 @@ void setup()
     Serial.println("Brand = Cat MT Late (Set Via Service Tool)");
   else if (Brand == 9)
     Serial.println("Brand = Cat MT Early (Set Via Service Tool)");
+  else if (Brand == 10)
+    Serial.println("Brand = Deutz (Set Via Service Tool)");
   else
     Serial.println("No Tractor Brand Set, Set Via Service Tool");
 
@@ -539,8 +571,10 @@ void setup()
   Serial.print(inoVersion);
   Serial.println("\r\nSetup complete, waiting for AgOpenGPS");
   Serial.println("\r\nTo Start AgOpenGPS CANBUS Service Tool Enter 'S'");
-#ifdef useLED
   pinMode(STEERSW_PIN, INPUT_PULLUP);
+  pinMode(WORKSW_PIN, INPUT_PULLUP);
+  pinMode(REMOTE_PIN, INPUT_PULLUP);
+#ifdef useLED
   pinMode(LED_IMU, OUTPUT);
   digitalWrite(LED_IMU, LOW);
   pinMode(LED_GPS, OUTPUT);
@@ -548,15 +582,28 @@ void setup()
   pinMode(LED_TEENSY, OUTPUT);
   digitalWrite(LED_TEENSY, LOW);
 #endif
+  updater.begin();
+
 }
 // End of Setup
 
 /////////////////////////////// LOOP /////////////////////////////////////
 void loop()
 {
-
+  diagStream.poll();
   currentTime = millis();
-
+  if (imuHasChanged)
+  {
+    digitalWrite(LED_IMU, !digitalRead(LED_IMU));
+    imuHasChanged = false;
+    diagStream.log("status:imu:changed");
+  }
+  if (gpsHasChanged)
+  {
+    digitalWrite(LED_GPS, !digitalRead(LED_GPS));
+    gpsHasChanged = false;
+    diagStream.logf("status:gps:%d", watchdogTimer);
+  }
   //--Main Timed Loop----------------------------------
   if (currentTime - lastTime >= LOOP_TIME)
   {
@@ -570,6 +617,9 @@ void loop()
       watchdogTimer = WATCHDOG_FORCE_VALUE;
 
     // read all the switches
+    workSwitch = digitalRead(WORKSW_PIN); // read work switch (PCB pin)
+    if (workCAN == 1)
+      workSwitch = 0; // If CAN workswitch is on, set workSwitch ON
 
     // Engage steering via 1 PCB Button or 2 Tablet or 3 CANBUS
 
@@ -626,10 +676,10 @@ void loop()
       currentState = 1;
       previous = HIGH;
     }
-
+    remoteSwitch = digitalRead(REMOTE_PIN); // read auto steer enable switch open = 0n closed = Off
     switchByte = 0;
-    switchByte |= (steerSwitch << 2); // follow steerswitch? (Was 1 << 2, or reading the Remote switch previously) put remote in bit 2
-    switchByte |= (steerSwitch << 1); // put steerswitch status in bit 1 position
+    switchByte |= (remoteSwitch << 2); // put remote in bit 2
+    switchByte |= (steerSwitch << 1);  // put steerswitch status in bit 1 position
     switchByte |= workSwitch;
 
     // get steering position
@@ -642,7 +692,6 @@ void loop()
     {
       if (intendToSteer == 0)
         setCurve = estCurve; // Not steering so setCurve = estCurve
-
       steeringPosition = (setCurve - 32128 + steerSettings.wasOffset);
       if (Brand == 3)
         steerAngleActual = (float)(steeringPosition) / (steerSettings.steerSensorCounts * 10); // Fendt Only
@@ -651,7 +700,8 @@ void loop()
       else
         steerAngleActual = (float)(steeringPosition) / steerSettings.steerSensorCounts;
     }
-
+    // Serial.print("Steering Angle Actual: ");
+    // Serial.println(steerAngleActual);
     // Ackerman fix
     if (steerAngleActual < 0)
       steerAngleActual = (steerAngleActual * steerSettings.AckermanFix);
@@ -755,15 +805,82 @@ void loop()
   if (useTM171)
   {
     TM171process();
-    if (imuTimer > 70 && imuTrigger)
+
+    ImuGpsPairing::Decision tm171Decision = tm171Pairing.evaluatePending(millis());
+    if (tm171Decision.shouldSend)
     {
-      imuTrigger = false;
       imuHandler();
+      if (tm171Decision.validForStats)
+      {
+        tm171GpsDeltaMs = tm171Decision.deltaMs;
+        tm171Pairing.recordDelta(tm171GpsDeltaMs);
+      }
+
+      BuildNmea();
+
+#if TM171_TIMING_DEBUG
+      if (tm171TimingPrint > 1000)
+      {
+        tm171TimingPrint = 0;
+        const ImuGpsPairing::Stats &tm171Stats = tm171Pairing.stats();
+        int32_t avgMs = (tm171Stats.count > 0) ? (int32_t)(tm171Stats.sumMs / (int64_t)tm171Stats.count) : 0;
+        Serial.print("TM171/GGA dt=");
+        Serial.print(tm171Decision.validForStats ? tm171GpsDeltaMs : 0);
+        Serial.print("ms, min=");
+        Serial.print(tm171Stats.minMs);
+        Serial.print("ms, max=");
+        Serial.print(tm171Stats.maxMs);
+        Serial.print("ms, avg=");
+        Serial.print(avgMs);
+        Serial.print("ms, n=");
+        Serial.print(tm171Stats.count);
+        Serial.print(", estPeriod=");
+        Serial.print(tm171Pairing.estimatedPeriod());
+        Serial.println("ms");
+      }
+#endif
     }
   }
   else if (useBNO08x)
   {
     Read_IMU();
+
+    ImuGpsPairing::Decision bnoDecision = bnoPairing.evaluatePending(millis());
+    if (bnoDecision.shouldSend)
+    {
+      imuHandler();
+      if (bnoDecision.validForStats)
+      {
+        bnoGpsDeltaMs = bnoDecision.deltaMs;
+        bnoPairing.recordDelta(bnoGpsDeltaMs);
+      }
+
+      BuildNmea();
+
+#if TM171_TIMING_DEBUG
+      if (tm171TimingPrint > 1000)
+      {
+        tm171TimingPrint = 0;
+        const ImuGpsPairing::Stats &bnoStats = bnoPairing.stats();
+        int32_t avgMs = (bnoStats.count > 0) ? (int32_t)(bnoStats.sumMs / (int64_t)bnoStats.count) : 0;
+        Serial.print("BNO/GGA dt=");
+        Serial.print(bnoDecision.validForStats ? bnoGpsDeltaMs : 0);
+        Serial.print("ms, min=");
+        Serial.print(bnoStats.minMs);
+        Serial.print("ms, max=");
+        Serial.print(bnoStats.maxMs);
+        Serial.print("ms, avg=");
+        Serial.print(avgMs);
+        Serial.print("ms, n=");
+        Serial.print(bnoStats.count);
+        Serial.print(", stale=");
+        Serial.print(bnoStats.staleCount);
+        Serial.print(", estPeriod=");
+        Serial.print(bnoPairing.estimatedPeriod());
+        Serial.println("ms");
+      }
+#endif
+    }
   }
 
   if (gpsMode == 1 || gpsMode == 2)
@@ -784,492 +901,10 @@ void loop()
     // Serial.println("UDP Data Avalible");
     udpSteerRecv(packetSize);
   }
-
+  if (lastIMUData > 100)
+  {
+    lastIMUData = 0;
+    sendHardwareMessage("IMU has stalled!!!", 1);
+  }
+  updater.poll();
 } // end of main loop
-
-//********************************************************************************
-
-void udpSteerRecv(int sizeToRead)
-{
-  if (sizeToRead > 128)
-    sizeToRead = 128;
-  IPAddress src_ip = Udp.remoteIP();
-  Udp.read(udpData, sizeToRead);
-
-  if (udpData[0] == 0x80 && udpData[1] == 0x81 && udpData[2] == 0x7F) // Data
-  {
-    if (udpData[3] == 0xFE) // 254
-    {
-      gpsSpeed = ((float)(udpData[5] | udpData[6] << 8)) * 0.1;
-
-      guidanceStatus = udpData[7];
-
-      // Bit 8,9    set point steer angle * 100 is sent
-      steerAngleSetPoint = ((float)(udpData[8] | ((int8_t)udpData[9]) << 8)) * 0.01; // high low bytes
-
-      if (Brand == 8 || Brand == 9)
-      {
-        if (reverse_MT)
-          steerAngleSetPoint *= -1.00;
-      }
-
-      // Serial.println(gpsSpeed);
-
-      if ((bitRead(guidanceStatus, 0) == 0) || (steerSwitch == 1)) // AgOpen or Steer switch off
-      {
-        watchdogTimer = WATCHDOG_FORCE_VALUE; // turn off steering motor
-      }
-      else if (Brand != 3 && gpsSpeed < 0.1 && Brand != 5) // Speed < 0.1 and not Fendt
-      {
-        watchdogTimer = WATCHDOG_FORCE_VALUE; // turn off steering motor
-      }
-      else // valid conditions to turn on autosteer
-      {
-        watchdogTimer = 0; // reset watchdog
-      }
-
-      // Bit 10 Tram
-      tram = udpData[10];
-
-      // Bit 11
-      relay = udpData[11];
-
-      // Bit 12
-      relayHi = udpData[12];
-
-      //----------------------------------------------------------------------------
-      // Serial Send to agopenGPS
-
-      int16_t sa = (int16_t)(steerAngleActual * 100);
-
-      AOG[5] = (uint8_t)sa;
-      AOG[6] = sa >> 8;
-
-      // heading
-      AOG[7] = (uint8_t)9999;
-      AOG[8] = 9999 >> 8;
-
-      // roll
-      AOG[9] = (uint8_t)8888;
-      AOG[10] = 8888 >> 8;
-
-      AOG[11] = switchByte;
-      AOG[12] = (uint8_t)pwmDisplay;
-
-      // checksum
-      int16_t CK_A = 0;
-      for (uint8_t i = 2; i < AOGSize - 1; i++)
-        CK_A = (CK_A + AOG[i]);
-
-      AOG[AOGSize - 1] = CK_A;
-
-      // off to AOG
-      Udp.beginPacket(ipDestination, 9999);
-      Udp.write(AOG, AOGSize);
-      Udp.endPacket();
-
-      // Steer Data 2 -------------------------------------------------
-      if (aog2Count++ > 2)
-      {
-        // Send fromAutosteer2
-        if (steerConfig.CurrentSensor)
-          PGN_250[5] = (byte)currentReading;
-        else if (steerConfig.PressureSensor)
-          PGN_250[5] = (byte)pressureReading;
-        else
-          PGN_250[5] = 0;
-
-        // add the checksum for AOG2
-        CK_A = 0;
-        for (uint8_t i = 2; i < PGN_250_Size; i++)
-        {
-          CK_A = (CK_A + PGN_250[i]);
-        }
-        PGN_250[PGN_250_Size] = CK_A;
-
-        Udp.beginPacket(ipDestination, 9999);
-        Udp.write(PGN_250, sizeof(PGN_250));
-        Udp.endPacket();
-        aog2Count = 0;
-      }
-
-      // Stop sending the helloAgIO message
-      helloCounter = 0;
-#ifdef useLED
-      if (blink)
-        digitalWrite(LED_TEENSY, HIGH);
-      else
-        digitalWrite(LED_TEENSY, LOW);
-      blink = !blink;
-#endif
-      // Serial.println(steerAngleActual);
-      //--------------------------------------------------------------------------
-    }
-
-    else if (udpData[3] == 200) // Hello from AgIO
-    {
-      int16_t sa = (int16_t)(steerAngleActual * 100);
-
-      helloFromAutoSteer[5] = (uint8_t)sa;
-      helloFromAutoSteer[6] = sa >> 8;
-
-      helloFromAutoSteer[7] = (uint8_t)helloSteerPosition;
-      helloFromAutoSteer[8] = helloSteerPosition >> 8;
-      helloFromAutoSteer[9] = switchByte;
-
-      Udp.beginPacket(ipDestination, 9999);
-      Udp.write(helloFromAutoSteer, sizeof(helloFromAutoSteer));
-      Udp.endPacket();
-
-      if (useBNO08x || useTM171)
-      {
-        Udp.beginPacket(ipDestination, 9999);
-        Udp.write(helloFromIMU, sizeof(helloFromIMU));
-        Udp.endPacket();
-      }
-    }
-
-    // Machine Data
-    else if (udpData[3] == 0xEF) // 239 Machine Data
-    {
-      hydLift = udpData[7];
-
-      // reset for next pgn sentence
-      isHeaderFound = isPGNFound = false;
-      pgn = dataLength = 0;
-    }
-
-    // Machine Settings
-    else if (udpData[3] == 0xEE) // 238 Machine Settings
-    {
-      aogConfig.raiseTime = udpData[5];
-      aogConfig.lowerTime = udpData[6];
-      // aogConfig.enableToolLift = udpData[7]; //This is wrong AgOpen is putting enable in sett,1
-
-      // set1
-      uint8_t sett = udpData[8]; // setting0
-      if (bitRead(sett, 0))
-        aogConfig.isRelayActiveHigh = 1;
-      else
-        aogConfig.isRelayActiveHigh = 0;
-      if (bitRead(sett, 1))
-        aogConfig.enableToolLift = 1;
-      else
-        aogConfig.enableToolLift = 0;
-
-      // crc
-      // udpData[13];        //crc
-
-      // save in EEPROM and restart
-      EEPROM.put(6, aogConfig);
-
-      // reset for next pgn sentence
-      isHeaderFound = isPGNFound = false;
-      pgn = dataLength = 0;
-    }
-
-    // steer settings
-    else if (udpData[3] == 0xFC) // 252
-    {
-      // PID values
-      steerSettings.Kp = udpData[5]; // read Kp from AgOpenGPS
-
-      steerSettings.highPWM = udpData[6]; // read high pwm
-
-      steerSettings.lowPWM = udpData[8]; // udpData[7];   // read lowPWM from AgOpenGPS
-
-      steerSettings.minPWM = 1; // udpData[8]; //read the minimum amount of PWM for instant on
-
-      steerSettings.steerSensorCounts = udpData[9]; // sent as setting displayed in AOG
-
-      steerSettings.wasOffset = (udpData[10]); // read was zero offset Lo
-
-      steerSettings.wasOffset |= (((int8_t)udpData[11]) << 8); // read was zero offset Hi
-
-      steerSettings.AckermanFix = (float)udpData[12] * 0.01;
-
-      // crc
-      // udpData[13];
-
-      // store in EEPROM
-      EEPROM.put(10, steerSettings);
-
-      // Send Config Via CAN
-      if (Brand == 7)
-        canConfig();
-
-      // for PWM High to Low interpolator
-      highLowPerDeg = ((float)(steerSettings.highPWM - steerSettings.lowPWM)) / LOW_HIGH_DEGREES;
-    }
-
-    else if (udpData[3] == 0xFB) // 251 FB - SteerConfig
-    {
-      uint8_t sett = udpData[5]; // setting0
-
-      if (bitRead(sett, 0))
-        steerConfig.InvertWAS = 1;
-      else
-        steerConfig.InvertWAS = 0;
-      if (bitRead(sett, 1))
-        steerConfig.IsRelayActiveHigh = 1;
-      else
-        steerConfig.IsRelayActiveHigh = 0;
-      if (bitRead(sett, 2))
-        steerConfig.MotorDriveDirection = 1;
-      else
-        steerConfig.MotorDriveDirection = 0;
-      if (bitRead(sett, 3))
-        steerConfig.SingleInputWAS = 1;
-      else
-        steerConfig.SingleInputWAS = 0;
-      if (bitRead(sett, 4))
-        steerConfig.CytronDriver = 1;
-      else
-        steerConfig.CytronDriver = 0;
-      if (bitRead(sett, 5))
-        steerConfig.SteerSwitch = 1;
-      else
-        steerConfig.SteerSwitch = 0;
-      if (bitRead(sett, 6))
-        steerConfig.SteerButton = 1;
-      else
-        steerConfig.SteerButton = 0;
-      if (bitRead(sett, 7))
-        steerConfig.ShaftEncoder = 1;
-      else
-        steerConfig.ShaftEncoder = 0;
-
-      steerConfig.PulseCountMax = udpData[6];
-
-      // was speed
-      // udpData[7];
-
-      sett = udpData[8]; // setting1 - Danfoss valve etc
-
-      if (bitRead(sett, 0))
-        steerConfig.IsDanfoss = 1;
-      else
-        steerConfig.IsDanfoss = 0;
-      if (bitRead(sett, 1))
-        steerConfig.PressureSensor = 1;
-      else
-        steerConfig.PressureSensor = 0;
-      if (bitRead(sett, 2))
-        steerConfig.CurrentSensor = 1;
-      else
-        steerConfig.CurrentSensor = 0;
-      if (bitRead(sett, 3))
-        steerConfig.IsUseY_Axis = 1;
-      else
-        steerConfig.IsUseY_Axis = 0;
-
-      // crc
-      // udpData[13];
-
-      EEPROM.put(40, steerConfig);
-
-      // Send Config Via CAN
-      if (Brand == 7)
-        canConfig();
-
-      // reset for next pgn sentence
-      isHeaderFound = isPGNFound = false;
-      pgn = dataLength = 0;
-
-    } // end FB
-
-    else if (udpData[3] == 0xD0) // Corrected GPS Data
-    {
-
-      uint32_t encodedAngle;
-      uint16_t encodedInt16;
-
-      encodedAngle = ((uint32_t)(udpData[5] | udpData[6] << 8 | udpData[7] << 16 | udpData[8] << 24));
-      pivotLat = (((double)encodedAngle * 0.0000001) - 210);
-
-      encodedAngle = ((uint32_t)(udpData[9] | udpData[10] << 8 | udpData[11] << 16 | udpData[12] << 24));
-      pivotLon = (((double)encodedAngle * 0.0000001) - 210);
-
-      encodedInt16 = ((uint16_t)(udpData[13] | udpData[14] << 8));
-      fixHeading = ((double)encodedInt16 / 128);
-
-      encodedInt16 = ((uint16_t)(udpData[15] | udpData[16] << 8));
-      pivotAltitude = ((double)encodedInt16 * 0.01);
-
-      static int GPS_5hz = 0;
-
-      if (sendGPStoISOBUS)
-      {
-        if (GPS_5hz > 4)
-        {
-          GPS_5hz = 0;
-          sendISOBUS_65267_65256();
-        }
-
-        GPS_5hz++;
-      }
-
-    } // end D0
-
-    else if (udpData[3] == 201)
-    {
-      // make really sure this is the subnet pgn
-      if (udpData[4] == 5 && udpData[5] == 201 && udpData[6] == 201)
-      {
-        networkAddress.ipOne = udpData[7];
-        networkAddress.ipTwo = udpData[8];
-        networkAddress.ipThree = udpData[9];
-
-        // save in EEPROM and restart
-        EEPROM.put(60, networkAddress);
-        SCB_AIRCR = 0x05FA0004; // Teensy Reset
-      }
-    } // end 201
-
-    // Who Am I ?
-    else if (udpData[3] == 202)
-    {
-      // make really sure this is the reply pgn
-      if (udpData[4] == 3 && udpData[5] == 202 && udpData[6] == 202)
-      {
-        // hello from AgIO
-        uint8_t scanReply[] = {128, 129, 126, 203, 7,
-                               ip[0], ip[1], ip[2], 126, src_ip[0], src_ip[1], src_ip[2], 23};
-
-        // checksum
-        int16_t CK_A = 0;
-        for (uint8_t i = 2; i < sizeof(scanReply) - 1; i++)
-        {
-          CK_A = (CK_A + scanReply[i]);
-        }
-        scanReply[sizeof(scanReply) - 1] = CK_A;
-
-        static uint8_t ipDest[] = {255, 255, 255, 255};
-        uint16_t portDest = 9999; // AOG port that listens
-
-        // off to AOG
-        Udp.beginPacket(ipDest, portDest);
-        Udp.write(scanReply, sizeof(scanReply));
-        Udp.endPacket();
-
-        Serial.print("\r\nAdapter IP: ");
-        Serial.print(src_ip[0]);
-        Serial.print(" . ");
-        Serial.print(src_ip[1]);
-        Serial.print(" . ");
-        Serial.print(src_ip[2]);
-        Serial.print(" . ");
-        Serial.print(src_ip[3]);
-
-        Serial.print("\r\nModule  IP: ");
-        Serial.print(ip[0]);
-        Serial.print(" . ");
-        Serial.print(ip[1]);
-        Serial.print(" . ");
-        Serial.print(ip[2]);
-        Serial.print(" . ");
-        Serial.print(ip[3]);
-        Serial.println();
-
-        Serial.println(inoVersion);
-        Serial.println();
-
-        if (Brand == 0)
-          Serial.println("Brand = Claas (Set Via Service Tool)");
-        else if (Brand == 1)
-          Serial.println("Brand = Valtra / Massey (Set Via Service Tool)");
-        else if (Brand == 2)
-          Serial.println("Brand = CaseIH / New Holland (Set Via Service Tool)");
-        else if (Brand == 3)
-          Serial.println("Brand = Fendt SCR,S4,Gen6 (Set Via Service Tool)");
-        else if (Brand == 4)
-          Serial.println("Brand = JCB (Set Via Service Tool)");
-        else if (Brand == 5)
-          Serial.println("Brand = FendtOne (Set Via Service Tool)");
-        else if (Brand == 6)
-          Serial.println("Brand = Lindner (Set Via Service Tool)");
-        else if (Brand == 7)
-          Serial.println("Brand = AgOpenGPS (Set Via Service Tool)");
-        else if (Brand == 8)
-          Serial.println("Brand = Cat MT (Set Via Service Tool)");
-        else
-          Serial.println("No Tractor Brand Set, Set Via Service Tool");
-
-        Serial.println("\r\nGPS Mode:");
-        if (gpsMode == 1)
-          Serial.println("GPS Forwarding @ 115200 (Set Via Service Tool)");
-        else if (gpsMode == 2)
-          Serial.println("GPS Forwarding @ 460800 (Set Via Service Tool)");
-        else if (gpsMode == 3)
-          Serial.println("Panda Mode @ 115200 (Set Via Service Tool)");
-        else if (gpsMode == 4)
-          Serial.println("Panda Mode @ 460800 (Set Via Service Tool)");
-        else
-          Serial.println("No GPS mode selected - Set Via Service Tool");
-        Serial.println(" --------- ");
-      }
-    } // end 202
-
-  } // end if 80 81 7F
-
-} // end udp callback
-
-// Hitch Control------------------------------------------------------------
-void SetRelaysFendt(void)
-{
-  if (goDown)
-    liftGo(); // Lift Go button if pressed - CAN Page
-  if (endDown)
-    liftEnd(); // Lift End button if pressed - CAN Page
-
-  // If Invert Relays is selected in hitch settings, Section 1 is used as trigger.
-  if (aogConfig.isRelayActiveHigh == 1)
-  {
-    bitState = (bitRead(relay, 0));
-  }
-  // If not selected hitch command is used on headland used as Trigger
-  else
-  {
-    if (hydLift == 1)
-      bitState = 1;
-    if (hydLift == 2)
-      bitState = 0;
-  }
-  // Only if tool lift is enabled AgOpen will press headland buttions via CAN
-  if (aogConfig.enableToolLift == 1)
-  {
-    if (bitState && !bitStateOld)
-      pressGo(); // Press Go button - CAN Page
-    if (!bitState && bitStateOld)
-      pressEnd(); // Press End button - CAN Page
-  }
-
-  bitStateOld = bitState;
-}
-
-void SetRelaysClaas(void)
-{
-  // If Invert Relays is selected in hitch settings, Section 1 is used as trigger.
-  if (aogConfig.isRelayActiveHigh == 1)
-  {
-    bitState = (bitRead(relay, 0));
-  }
-  // If not selected hitch command is used on headland used as Trigger
-  else
-  {
-    if (hydLift == 1)
-      bitState = 1;
-    if (hydLift == 2)
-      bitState = 0;
-  }
-  // Only if tool lift is enabled AgOpen will press headland buttions via CAN
-  if (aogConfig.enableToolLift == 1)
-  {
-    if (bitState && !bitStateOld)
-      pressCSM1(); // Press Go button - CAN Page
-    if (!bitState && bitStateOld)
-      pressCSM2(); // Press End button - CAN Page
-  }
-
-  bitStateOld = bitState;
-}
