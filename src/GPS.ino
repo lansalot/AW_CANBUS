@@ -13,7 +13,6 @@ char RTKrxbuffer[512]; // Extra serial rx buffer
 char nmeaBuffer[200];
 int count = 0;
 bool stringComplete = false;
-elapsedMillis IMU_LastReadTime = 0;
 
 
 int test = 0;
@@ -72,7 +71,7 @@ void Read_IMU()
         bnoPairing.noteImuSample(millis());
 
         elapsedIMULED = 0;
-        IMU_LastReadTime = 0;
+        lastIMUData = 0;
         float dqx, dqy, dqz, dqw, dacr;
         uint8_t dac;
 
